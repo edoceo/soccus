@@ -4,13 +4,9 @@
 
 const std = @import("std");
 const efi_attr = @import("attr.zig");
+const efi_info = @import("info.zig");
 
 const EFI_VARS = "/sys/firmware/efi/efivars";
-
-const EfiVar = struct {
-    name: []const u8,
-    guid: []const u8,
-};
 
 fn timestamp(io: std.Io, created_at: std.Io.Timestamp) void {
     const updated_at = std.Io.Timestamp.now(io, .real);
@@ -18,33 +14,6 @@ fn timestamp(io: std.Io, created_at: std.Io.Timestamp) void {
     // const elapsed_us = @divTrunc(elapsed_ns, 1_000);  // Micro Seconds
     const elapsed_ms = @divTrunc(elapsed_ns, 1_000_000); // Milli Seconds
     std.debug.print("[{:5} ms] ", .{elapsed_ms});
-}
-
-// Parse the File Name and GUID
-fn parseEfiVarFilename(filename: []const u8) EfiVar {
-    // GUID is always 36 characters:
-    // xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-    if (filename.len < 38) {
-        return .{
-            .name = filename,
-            .guid = "",
-        };
-    }
-
-    const guid_start = filename.len - 36;
-
-    // There must be a '-' between name and GUID.
-    if (filename[guid_start - 1] != '-') {
-        return .{
-            .name = filename,
-            .guid = "",
-        };
-    }
-
-    return .{
-        .name = filename[0 .. guid_start - 1],
-        .guid = filename[guid_start..],
-    };
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -92,9 +61,9 @@ pub fn main(init: std.process.Init) !void {
         timestamp(init.io, main_init_time);
         // std.debug.print("VAR {s}", .{file_name});
 
-        const efi_info = parseEfiVarFilename(file_name);
+        const info = efi_info.parseEfiVarFilename(file_name);
         // std.debug.print("{s} {s}", .{ efi_info.guid, efi_info.name });
-        std.debug.print("{s}", .{efi_info.name});
+        std.debug.print("{s}", .{info.name});
 
         var file = try dir.openFile(io, file_name, .{});
         defer file.close(io);
