@@ -3,61 +3,13 @@
 //
 
 const std = @import("std");
+const efi_attr = @import("attr.zig");
 
 const EFI_VARS = "/sys/firmware/efi/efivars";
 
 const EfiVar = struct {
     name: []const u8,
     guid: []const u8,
-};
-
-const EfiAttr = struct {
-    bit: u32,
-    name: []const u8,
-    description: []const u8,
-};
-
-const EfiAttrList = [_]EfiAttr{
-    .{
-        .bit = 0x01,
-        .name = "NON_VOLATILE",
-        .description = "Variable persists across reboots",
-    },
-    .{
-        .bit = 0x02,
-        .name = "BOOTSERVICE_ACCESS",
-        .description = "Accessible during UEFI Boot Services",
-    },
-    .{
-        .bit = 0x04,
-        .name = "RUNTIME_ACCESS",
-        .description = "Accessible through UEFI Runtime Services",
-    },
-    .{
-        .bit = 0x08,
-        .name = "HARDWARE_ERROR_RECORD",
-        .description = "Contains a hardware error record",
-    },
-    .{
-        .bit = 0x10,
-        .name = "AUTHENTICATED_WRITE_ACCESS",
-        .description = "Requires authenticated writes",
-    },
-    .{
-        .bit = 0x20,
-        .name = "TIME_BASED_AUTHENTICATED_WRITE_ACCESS",
-        .description = "Uses time-based authenticated writes",
-    },
-    .{
-        .bit = 0x40,
-        .name = "APPEND_WRITE",
-        .description = "New data is appended to the variable",
-    },
-    .{
-        .bit = 0x80,
-        .name = "ENHANCED_AUTHENTICATED_ACCESS",
-        .description = "Uses enhanced authenticated access",
-    },
 };
 
 fn timestamp(io: std.Io, created_at: std.Io.Timestamp) void {
@@ -105,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
 
     var dir = try std.Io.Dir.openDirAbsolute(
         io,
-        "/sys/firmware/efi/efivars",
+        EFI_VARS,
         .{ .iterate = true },
     );
     defer dir.close(io);
@@ -162,13 +114,14 @@ pub fn main(init: std.process.Init) !void {
         );
         defer allocator.free(data);
 
-        const attributes = std.mem.readInt(
+        const attr = std.mem.readInt(
             u32,
             data[0..4],
             .little,
         );
 
-        std.debug.print("      attr: 0x{x:0>8}\n", .{attributes});
+        // std.debug.print("      attr: 0x{x:0>8}\n", .{attr});
+        efi_attr.printAttributes(attr);
         // std.debug.print("  Data size: {}\n", .{data.len - 4});
         // std.debug.print("  Data: ", .{});
 
