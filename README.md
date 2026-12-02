@@ -1,16 +1,19 @@
-# Calceus  Cal-Che-uus
+# Calceus  Cal-Che-uus - https://en.wikipedia.org/wiki/Calceus
+# Caliga - Cal-e-gah - https://en.wikipedia.org/wiki/Caligae
 
+- https://github.com/ziglang/zig/tree/master/lib/std/os/uefi
+- https://github.com/ziglang/zig/blob/master/lib/std/os/uefi.zig
 - https://www.reddit.com/r/Zig/comments/1bs47xw/i_made_the_zig_compiler_compile_to_uefi/
 
 - how to read the UEFI vars from Linux
 
+- https://github.com/nrdmn/uefi-examples
 - https://hv.smallkirby.com/en/bootloader/hello_uefi
 - https://hv.smallkirby.com/en/vmm/linux_boot
 - https://github.com/luna2718/qboot
 - https://github.com/stakach/uefi-bootstrap
 - https://codeberg.org/hi7/LunaOS
 - https://codeberg.org/hi7/LunaOS/src/branch/main/src/boot.zig
-- https://codeberg.org/hi7/LunaOS
 
 ## A UEFI Bootloader
 
