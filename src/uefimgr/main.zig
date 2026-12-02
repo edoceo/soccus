@@ -9,6 +9,8 @@ const efi_attr = @import("attr.zig");
 const efi_info = @import("info.zig");
 const decode = @import("decode.zig");
 const transfer = @import("transfer.zig");
+const delete = @import("delete.zig");
+const inode = @import("inode.zig");
 
 const EFI_VARS = transfer.EFI_VARS;
 
@@ -17,19 +19,23 @@ const usage =
     \\  uefimgr [list] [-v] [NAME...]
     \\  uefimgr export --name NAME [--guid GUID] --output FILE
     \\  uefimgr import --name NAME [--guid GUID] --source FILE [--attr HEX] [--dry-run]
+    \\  uefimgr delete --name NAME [--guid GUID] [--yes] [--dry-run]
     \\
     \\list (default)
     \\  NAME          only show variables whose name contains NAME (case-insensitive)
-    \\  -v            verbose: long attribute descriptions and full hexdumps
+    \\  -v            verbose: long attribute descriptions, every Linux inode
+    \\                flag (set or not), and full hexdumps
     \\
     \\export          write a variable's raw data (no attribute header) to a file
     \\import          write a file's bytes into a variable (needs root)
+    \\delete          remove a variable (needs root; asks first unless --yes)
     \\  --name NAME   variable name, e.g. BootOrder, Boot0001
     \\  --guid GUID   vendor GUID (default: EFI global 8be4df61-93ca-11d2-aa0d-00e098032b8c)
     \\  --output FILE export destination, "-" for stdout
     \\  --source FILE import source, "-" for stdin
     \\  --attr HEX    import attributes, e.g. 0x7 (default: keep existing, else 0x7 NV BS RT)
-    \\  --dry-run     import: show what would be written without writing it
+    \\  --dry-run     import/delete: show what would happen without doing it
+    \\  --yes         delete: do not ask for confirmation
     \\
 ;
 
@@ -41,7 +47,7 @@ const global_guid: efi_info.EfiGuid = .{
     .data4 = .{ 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c },
 };
 
-const Command = enum { list, @"export", import };
+const Command = enum { list, @"export", import, delete };
 
 const Args = struct {
     command: Command = .list,
@@ -53,6 +59,7 @@ const Args = struct {
     source: ?[]const u8 = null,
     attributes: ?u32 = null,
     dry_run: bool = false,
+    assume_yes: bool = false,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -79,6 +86,12 @@ pub fn main(init: std.process.Init) !void {
             .attributes = args.attributes,
             .dry_run = args.dry_run,
         }),
+        .delete => try delete.deleteVar(init.io, init.gpa, .{
+            .name = args.name.?,
+            .guid = args.guid,
+            .dry_run = args.dry_run,
+            .assume_yes = args.assume_yes,
+        }),
     }
 }
 
@@ -102,6 +115,8 @@ fn parseArgs(arena: std.mem.Allocator, argv: []const [:0]const u8) !Args {
             args.verbose = true;
         } else if (eql(arg, "--dry-run")) {
             args.dry_run = true;
+        } else if (eql(arg, "-y") or eql(arg, "--yes")) {
+            args.assume_yes = true;
         } else if (eql(arg, "--name")) {
             args.name = try value(argv, &i);
         } else if (eql(arg, "--output")) {
@@ -136,7 +151,7 @@ fn parseArgs(arena: std.mem.Allocator, argv: []const [:0]const u8) !Args {
     // Required options per command
     switch (args.command) {
         .list => {},
-        .@"export", .import => {
+        .@"export", .import, .delete => {
             const name = args.name orelse return missing("--name");
             if (name.len == 0 or std.mem.indexOfScalar(u8, name, '/') != null) {
                 std.debug.print("invalid --name '{s}'\n", .{name});
@@ -238,6 +253,16 @@ fn list(io: std.Io, gpa: std.mem.Allocator, args: Args) !void {
         try out.writeAll("\n");
         if (opts.verbose) try efi_attr.writeLong(out, attr, "         ");
 
+        // Linux side: permissions and inode (chattr/lsattr) flags
+        if (inode.read(io, dir, file_name)) |linux_info| {
+            try out.writeAll("  linux  ");
+            try inode.writeShort(out, linux_info);
+            try out.writeAll("\n");
+            if (opts.verbose) try inode.writeLong(out, linux_info, "         ");
+        } else |err| {
+            try out.print("  linux  cannot read inode flags: {t}\n", .{err});
+        }
+
         try out.print("  size   {d} bytes\n", .{payload.len});
         try decode.writeValue(out, info.name, payload, opts);
         try out.writeAll("\n");
@@ -268,6 +293,17 @@ test {
     _ = efi_info;
     _ = decode;
     _ = transfer;
+    _ = delete;
+    _ = inode;
+}
+
+test "parse delete" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = try parseArgs(arena_state.allocator(), &.{ "delete", "--name", "Test", "--yes" });
+    try std.testing.expectEqual(Command.delete, a.command);
+    try std.testing.expect(a.assume_yes);
+    try std.testing.expectError(error.Usage, parseArgs(arena_state.allocator(), &.{"delete"}));
 }
 
 test "parse export" {

@@ -17,6 +17,7 @@ const Io = std.Io;
 const efi_attr = @import("attr.zig");
 const efi_info = @import("info.zig");
 const decode = @import("decode.zig");
+const inode = @import("inode.zig");
 
 pub const EFI_VARS = "/sys/firmware/efi/efivars";
 
@@ -45,7 +46,7 @@ pub const ImportOptions = struct {
 };
 
 /// "<Name>-<guid>" as used for efivarfs file names.
-fn varFileName(buf: []u8, name: []const u8, guid: efi_info.EfiGuid) ![]const u8 {
+pub fn varFileName(buf: []u8, name: []const u8, guid: efi_info.EfiGuid) ![]const u8 {
     return std.fmt.bufPrint(buf, "{s}-{f}", .{ name, guid });
 }
 
@@ -143,13 +144,13 @@ pub fn importVar(io: Io, gpa: std.mem.Allocator, opts: ImportOptions) !void {
     // Clear the immutable flag on an existing variable
     var restore_immutable = false;
     if (existing_attr != null) {
-        restore_immutable = setImmutable(io, dir, file_name, false) catch |err| {
+        restore_immutable = inode.setImmutable(io, dir, file_name, false) catch |err| {
             std.debug.print("import: cannot clear immutable flag on {s}: {t}\n", .{ file_name, err });
             return err;
         };
     }
     defer if (restore_immutable) {
-        _ = setImmutable(io, dir, file_name, true) catch false;
+        _ = inode.setImmutable(io, dir, file_name, true) catch false;
     };
 
     var file = dir.createFile(io, file_name, .{ .truncate = false }) catch |err| {
@@ -201,32 +202,7 @@ fn readExistingAttributes(io: Io, dir: Io.Dir, file_name: []const u8) ?u32 {
     return std.mem.readInt(u32, &head, .little);
 }
 
-// From linux/fs.h (same encoding on x86_64 and aarch64)
-const FS_IOC_GETFLAGS: u32 = 0x80086601;
-const FS_IOC_SETFLAGS: u32 = 0x40086602;
-const FS_IMMUTABLE_FL: c_int = 0x10;
-
-/// Set or clear the immutable flag. Returns true if the flag was changed.
-fn setImmutable(io: Io, dir: Io.Dir, file_name: []const u8, immutable: bool) !bool {
-    var file = try dir.openFile(io, file_name, .{});
-    defer file.close(io);
-
-    var flags: c_int = 0;
-    if (linux.errno(linux.ioctl(file.handle, FS_IOC_GETFLAGS, @intFromPtr(&flags))) != .SUCCESS)
-        return error.GetFlagsFailed;
-
-    const is_set = flags & FS_IMMUTABLE_FL != 0;
-    if (is_set == immutable) return false;
-
-    flags = if (immutable) flags | FS_IMMUTABLE_FL else flags & ~FS_IMMUTABLE_FL;
-    switch (linux.errno(linux.ioctl(file.handle, FS_IOC_SETFLAGS, @intFromPtr(&flags)))) {
-        .SUCCESS => return true,
-        .PERM, .ACCES => return error.AccessDenied,
-        else => return error.SetFlagsFailed,
-    }
-}
-
-fn printWriteHint(err: anyerror) void {
+pub fn printWriteHint(err: anyerror) void {
     const hint = switch (err) {
         error.AccessDenied, error.PermissionDenied => "permission denied: run as root",
         error.InvalidVariable => "firmware rejected the variable (bad attributes, or an authenticated " ++
