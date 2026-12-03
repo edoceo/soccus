@@ -1,38 +1,49 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    // Explicitly target x86_64 running on the freestanding uefi platform
-    const target = b.resolveTargetQuery(.{
+    const optimize = b.standardOptimizeOption(.{});
+
+    // --- Bootloader: x86_64 UEFI application ---------------------------------
+    const uefi_target = b.resolveTargetQuery(.{
         .cpu_arch = .x86_64,
         .os_tag = .uefi,
     });
 
-    // Use a small or safe optimization mode depending on intent
-    const optimize = b.standardOptimizeOption(.{});
-
     const bootloader = b.addExecutable(.{
-        .name = "bootx64", // The name must be 'bootx64' for default UEFI fallback paths
+        .name = "bootx64", // 'bootx64' matches the default UEFI fallback path
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
+            .root_source_file = b.path("src/bootx64/main.zig"),
+            .target = uefi_target,
             .optimize = optimize,
         }),
     });
-
-    // Direct the build output to a standard location
     b.installArtifact(bootloader);
 
-    // Needs different target, like target of local machine
+    // --- uefimgr: command line tool for the host (default: native) -----------
+    // Override with e.g. `zig build -Dtarget=x86_64-linux-musl`
+    const host_target = b.standardTargetOptions(.{});
+
+    const uefimgr_mod = b.createModule(.{
+        .root_source_file = b.path("src/uefimgr/main.zig"),
+        .target = host_target,
+        .optimize = optimize,
+    });
+
     const uefimgr = b.addExecutable(.{
         .name = "uefimgr",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/uefimgr/main.zig"),
-            .target = b.resolveTargetQuery(.{
-                .cpu_arch = .x86_64,
-                .os_tag = .linux,
-            }), // Set a new Target Here
-            .optimize = optimize,
-        }),
+        .root_module = uefimgr_mod,
     });
     b.installArtifact(uefimgr);
+
+    // `zig build run -- [-v] [NAME...]`
+    const run_cmd = b.addRunArtifact(uefimgr);
+    run_cmd.step.dependOn(b.getInstallStep());
+    run_cmd.addPassthruArgs();
+    const run_step = b.step("run", "Run uefimgr");
+    run_step.dependOn(&run_cmd.step);
+
+    // `zig build test`
+    const uefimgr_tests = b.addTest(.{ .root_module = uefimgr_mod });
+    const test_step = b.step("test", "Run uefimgr unit tests");
+    test_step.dependOn(&b.addRunArtifact(uefimgr_tests).step);
 }
