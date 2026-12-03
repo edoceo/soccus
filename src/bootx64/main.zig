@@ -15,6 +15,7 @@ const files = @import("files.zig");
 const menu = @import("menu.zig");
 const power = @import("power.zig");
 const linux = @import("linux.zig");
+const memory = @import("memory.zig");
 const print = console.print;
 const puts16 = console.puts16;
 
@@ -63,6 +64,7 @@ const Task = enum {
     test_console,
     test_graphics,
     system_info,
+    memory_info,
     list_files,
     firmware_setup,
     reboot,
@@ -74,6 +76,7 @@ const tasks = [_]struct { task: Task, item: menu.Item }{
     .{ .task = .test_console, .item = .{ .label = "Test console", .help = "Step through the text modes" } },
     .{ .task = .test_graphics, .item = .{ .label = "Test graphics", .help = "Step through the GOP modes with a test pattern" } },
     .{ .task = .system_info, .item = .{ .label = "System information", .help = "Console, graphics modes, firmware, BootOrder" } },
+    .{ .task = .memory_info, .item = .{ .label = "Memory information", .help = "UEFI memory map, totals and E820 view (like meminfo.c32)" } },
     .{ .task = .list_files, .item = .{ .label = "List files", .help = "Files on the partition bootx64 was loaded from" } },
     .{ .task = .firmware_setup, .item = .{ .label = "Firmware setup", .help = "Reboot into the UEFI setup screen" } },
     .{ .task = .reboot, .item = .{ .label = "Reboot" } },
@@ -101,6 +104,7 @@ fn runTask(task: Task) void {
             return;
         },
         .system_info => showSystemInfo(),
+        .memory_info => memory.show(),
         .list_files => files.listBootVolume(),
         .firmware_setup => power.firmwareSetup() catch |err| {
             print("Cannot reboot to firmware setup: {t}\n", .{err});
