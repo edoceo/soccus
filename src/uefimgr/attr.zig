@@ -70,6 +70,19 @@ pub fn writeShort(w: *std.Io.Writer, value: u32) std.Io.Writer.Error!void {
     }
 }
 
+/// Just the short codes, e.g. "NV,BS,RT" ("-" when none are set).
+pub fn writeCodes(w: *std.Io.Writer, value: u32) std.Io.Writer.Error!void {
+    var first = true;
+    for (EfiAttrList) |attr| {
+        if (value & attr.bit != 0) {
+            if (!first) try w.writeByte(',');
+            try w.writeAll(attr.short);
+            first = false;
+        }
+    }
+    if (first) try w.writeByte('-');
+}
+
 /// One line per set attribute, with its description.
 pub fn writeLong(w: *std.Io.Writer, value: u32, indent: []const u8) std.Io.Writer.Error!void {
     for (EfiAttrList) |attr| {

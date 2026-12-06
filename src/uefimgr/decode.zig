@@ -61,6 +61,136 @@ pub fn writeValue(w: *Writer, name: []const u8, data: []const u8, opts: Options)
 }
 
 // ---------------------------------------------------------------------------
+// Brief (one-line) values
+// ---------------------------------------------------------------------------
+
+/// Short one-line form of a value for the brief listing: a short string,
+/// an integer, or a well-known small value. Returns an empty slice when the
+/// value has no short form (large or binary data). The result lives in `buf`
+/// and is cut to `max_len` bytes, ending in "..." when cut.
+pub fn brief(buf: []u8, name: []const u8, data: []const u8, max_len: usize) []const u8 {
+    var w: Writer = .fixed(buf);
+    // A full buffer means the value was long; whatever fits is still used.
+    writeBrief(&w, name, data) catch {};
+    const text = w.buffered();
+    if (text.len <= max_len) return text;
+
+    // Cut on a UTF-8 character boundary and mark it
+    if (max_len < 4) return text[0..0];
+    var end = max_len - 3;
+    while (end > 0 and text[end] & 0xC0 == 0x80) end -= 1;
+    @memcpy(buf[end..][0..3], "...");
+    return buf[0 .. end + 3];
+}
+
+/// What kind of data a variable holds, as shown in the TYPE column.
+pub const Kind = enum {
+    empty,
+    load_option,
+    order,
+    boot_number,
+    seconds,
+    boolean,
+    os_indications,
+    device_path,
+    signature_db,
+    utf16,
+    ascii,
+    uint8,
+    uint16,
+    uint32,
+    uint64,
+    guid,
+    binary,
+
+    pub fn label(k: Kind) []const u8 {
+        return switch (k) {
+            .empty => "empty",
+            .load_option => "load-option",
+            .order => "u16[]",
+            .boot_number => "boot-number",
+            .seconds => "seconds",
+            .boolean => "bool",
+            .os_indications => "u64-flags",
+            .device_path => "device-path",
+            .signature_db => "sig-list",
+            .utf16 => "utf16",
+            .ascii => "ascii",
+            .uint8 => "u8",
+            .uint16 => "u16",
+            .uint32 => "u32",
+            .uint64 => "u64",
+            .guid => "guid",
+            .binary => "binary",
+        };
+    }
+};
+
+/// Decide how to interpret a variable: by its well-known name first, then
+/// by the shape of the data (text, a 1/2/4/8-byte integer, a GUID, binary).
+pub fn classify(name: []const u8, data: []const u8) Kind {
+    if (data.len == 0) return .empty;
+    if (loadOptionPrefix(name) != null) return .load_option;
+    if (orderLabel(name) != null) return .order;
+    if (eqlAny(name, &.{ "BootCurrent", "BootNext" }) and data.len == 2) return .boot_number;
+    if (std.mem.eql(u8, name, "Timeout") and data.len == 2) return .seconds;
+    if (eqlAny(name, &.{ "SecureBoot", "SetupMode", "AuditMode", "DeployedMode", "VendorKeys" }) and data.len == 1) return .boolean;
+    if (eqlAny(name, &.{ "OsIndications", "OsIndicationsSupported" }) and data.len == 8) return .os_indications;
+    if (isSignatureDb(name)) return .signature_db;
+    if (eqlAny(name, &.{ "ConIn", "ConOut", "ErrOut", "ConInDev", "ConOutDev", "ErrOutDev" })) return .device_path;
+    // Require a few characters so small integers are not mistaken for text
+    if (minLen(utf16AsciiText(data), 6) != null) return .utf16;
+    if (minLen(asciiText(data), 3) != null) return .ascii;
+    return switch (data.len) {
+        1 => .uint8,
+        2 => .uint16,
+        4 => .uint32,
+        8 => .uint64,
+        16 => .guid,
+        else => .binary,
+    };
+}
+
+fn writeBrief(w: *Writer, name: []const u8, data: []const u8) Writer.Error!void {
+    switch (classify(name, data)) {
+        .empty, .device_path, .signature_db, .binary => {}, // nothing short to show
+        .load_option => {
+            // The description, e.g. "Linux Boot Manager"
+            if (data.len < 6) return;
+            const attrs = readU32(data, 0);
+            const desc_len = utf16Len(data[6..]) orelse return;
+            try w.writeByte('"');
+            try writeUtf16(w, data[6..][0..desc_len]);
+            try w.writeByte('"');
+            if (attrs & 0x1 == 0) try w.writeAll(" (inactive)");
+            if (attrs & 0x8 != 0) try w.writeAll(" (hidden)");
+        },
+        .order => {
+            const label = orderLabel(name).?;
+            var i: usize = 0;
+            while (i + 2 <= data.len) : (i += 2) {
+                if (i != 0) try w.writeByte(',');
+                try w.print("{s}{X:0>4}", .{ label, readU16(data, i) });
+            }
+        },
+        .boot_number => try w.print("Boot{X:0>4}", .{readU16(data, 0)}),
+        .seconds => try w.print("{d} s", .{readU16(data, 0)}),
+        .boolean => try w.print("{d} ({s})", .{ data[0], if (data[0] != 0) "enabled" else "disabled" }),
+        .os_indications, .uint64 => try w.print("0x{x}", .{readU64(data, 0)}),
+        .utf16 => {
+            try w.writeByte('"');
+            try writeUtf16(w, utf16AsciiText(data).?);
+            try w.writeByte('"');
+        },
+        .ascii => try w.print("\"{s}\"", .{asciiText(data).?}),
+        .uint8 => try w.print("{d}", .{data[0]}),
+        .uint16 => try w.print("{d}", .{readU16(data, 0)}),
+        .uint32 => try w.print("{d}", .{readU32(data, 0)}),
+        .guid => try w.print("{f}", .{readGuid(data, 0)}),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Name matching
 // ---------------------------------------------------------------------------
 
@@ -573,7 +703,7 @@ test "load option" {
     const bytes = [_]u8{
         0x01, 0x00, 0x00, 0x00, // attributes
         0x0e, 0x00, // file path list length (10 + 4)
-        'L',  0,    'i',  0,    'n', 0, 'u', 0, 'x', 0, 0, 0, // "Linux"
+        'L', 0, 'i', 0, 'n', 0, 'u', 0, 'x', 0, 0, 0, // "Linux"
         0x04, 0x04, 0x0a, 0x00, '\\', 0, 'a', 0, 0, 0, // FilePath "\a"
         0x7f, 0xff, 0x04, 0x00, // End
     };
@@ -598,4 +728,53 @@ test "utf16 string" {
     var w: Writer = .fixed(&buf);
     try writeValue(&w, "LoaderInfo", &.{ 'h', 0, 'e', 0, 'y', 0, 0, 0 }, .{});
     try std.testing.expectEqualStrings("  value  \"hey\"  (UTF-16)\n", w.buffered());
+}
+
+test brief {
+    var buf: [128]u8 = undefined;
+    const t = std.testing;
+
+    // Load option -> its description
+    const boot = [_]u8{
+        0x01, 0x00, 0x00, 0x00, 0x0e, 0x00,
+        'L',  0,    'i',  0,    'n',  0,
+        'u',  0,    'x',  0,    0,    0,
+        0x04, 0x04, 0x0a, 0x00, '\\', 0,
+        'a',  0,    0,    0,    0x7f, 0xff,
+        0x04, 0x00,
+    };
+    try t.expectEqualStrings("\"Linux\"", brief(&buf, "Boot0001", &boot, 60));
+
+    try t.expectEqualStrings("Boot0001,Boot0000", brief(&buf, "BootOrder", &.{ 1, 0, 0, 0 }, 60));
+    try t.expectEqualStrings("Boot0002", brief(&buf, "BootCurrent", &.{ 2, 0 }, 60));
+    try t.expectEqualStrings("5 s", brief(&buf, "Timeout", &.{ 5, 0 }, 60));
+    try t.expectEqualStrings("1 (enabled)", brief(&buf, "SecureBoot", &.{1}, 60));
+    try t.expectEqualStrings("\"en-US\"", brief(&buf, "PlatformLang", "en-US\x00", 60));
+    try t.expectEqualStrings("42", brief(&buf, "Vendor", &.{ 42, 0, 0, 0 }, 60));
+
+    // Binary and structured data have no brief form
+    try t.expectEqualStrings("", brief(&buf, "Blob", &.{ 0xde, 0xad, 0xbe, 0xef, 0x00, 0x01 }, 60));
+    try t.expectEqualStrings("", brief(&buf, "db", &.{ 1, 2, 3 }, 60));
+
+    // Long strings are cut with "..."
+    try t.expectEqualStrings("\"abcdef...", brief(&buf, "Long", "abcdefghijklmnop", 10));
+}
+
+test classify {
+    const t = std.testing;
+    try t.expectEqual(Kind.empty, classify("Anything", &.{}));
+    try t.expectEqual(Kind.load_option, classify("Boot0001", &.{ 1, 0, 0, 0, 0, 0, 0, 0 }));
+    try t.expectEqual(Kind.load_option, classify("Driver000A", &.{ 1, 0, 0, 0, 0, 0, 0, 0 }));
+    try t.expectEqual(Kind.order, classify("SysPrepOrder", &.{ 1, 0 }));
+    try t.expectEqual(Kind.boot_number, classify("BootNext", &.{ 1, 0 }));
+    try t.expectEqual(Kind.seconds, classify("Timeout", &.{ 5, 0 }));
+    try t.expectEqual(Kind.boolean, classify("SecureBoot", &.{1}));
+    try t.expectEqual(Kind.signature_db, classify("dbx", &.{ 1, 2, 3 }));
+    try t.expectEqual(Kind.device_path, classify("ConOut", &.{ 0x7f, 0xff, 4, 0 }));
+    try t.expectEqual(Kind.utf16, classify("LoaderInfo", &.{ 'a', 0, 'b', 0, 'c', 0, 0, 0 }));
+    try t.expectEqual(Kind.ascii, classify("PlatformLang", "en-US\x00"));
+    try t.expectEqual(Kind.uint32, classify("Vendor", &.{ 42, 0, 0, 0 }));
+    try t.expectEqual(Kind.guid, classify("Vendor", &@as([16]u8, @splat(0xaa))));
+    try t.expectEqual(Kind.binary, classify("Vendor", &.{ 0xde, 0xad, 0xbe, 0xef, 0x00, 0x01 }));
+    try t.expectEqualStrings("load-option", Kind.load_option.label());
 }

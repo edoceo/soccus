@@ -16,15 +16,20 @@ const EFI_VARS = transfer.EFI_VARS;
 
 const usage =
     \\usage:
-    \\  uefimgr [list] [-v] [NAME...]
+    \\  uefimgr [list] [-l | -v] [--efivars DIR] [NAME...]
     \\  uefimgr export --name NAME [--guid GUID] --output FILE
     \\  uefimgr import --name NAME [--guid GUID] --source FILE [--attr HEX] [--dry-run]
     \\  uefimgr delete --name NAME [--guid GUID] [--yes] [--dry-run]
     \\
-    \\list (default)
+    \\list (default)  one line per variable: name, attributes, size, and the
+    \\                value when it is a short string or number
     \\  NAME          only show variables whose name contains NAME (case-insensitive)
-    \\  -v            verbose: long attribute descriptions, every Linux inode
-    \\                flag (set or not), and full hexdumps
+    \\  -l            long: a block per variable with GUID, Linux file flags
+    \\                and the fully decoded value
+    \\  -v            verbose: long, plus attribute descriptions, every Linux
+    \\                inode flag (set or not), and full hexdumps
+    \\  --efivars DIR read variables from DIR (default /sys/firmware/efi/efivars),
+    \\                e.g. a copy taken from another machine
     \\
     \\export          write a variable's raw data (no attribute header) to a file
     \\import          write a file's bytes into a variable (needs root)
@@ -52,6 +57,8 @@ const Command = enum { list, @"export", import, delete };
 const Args = struct {
     command: Command = .list,
     verbose: bool = false,
+    long: bool = false,
+    efivars: []const u8 = EFI_VARS,
     filters: []const []const u8 = &.{},
     name: ?[]const u8 = null,
     guid: efi_info.EfiGuid = global_guid,
@@ -113,6 +120,10 @@ fn parseArgs(arena: std.mem.Allocator, argv: []const [:0]const u8) !Args {
 
         if (eql(arg, "-v") or eql(arg, "--verbose")) {
             args.verbose = true;
+        } else if (eql(arg, "-l") or eql(arg, "--long")) {
+            args.long = true;
+        } else if (eql(arg, "--efivars")) {
+            args.efivars = try value(argv, &i);
         } else if (eql(arg, "--dry-run")) {
             args.dry_run = true;
         } else if (eql(arg, "-y") or eql(arg, "--yes")) {
@@ -189,7 +200,6 @@ fn missing(option: []const u8) error{Usage} {
 
 fn list(io: std.Io, gpa: std.mem.Allocator, args: Args) !void {
     const started = std.Io.Timestamp.now(io, .awake);
-    const opts: decode.Options = .{ .verbose = args.verbose };
 
     // Buffered stdout
     var stdout_buffer: [4096]u8 = undefined;
@@ -197,8 +207,8 @@ fn list(io: std.Io, gpa: std.mem.Allocator, args: Args) !void {
     const out = &stdout_writer.interface;
     defer out.flush() catch {};
 
-    var dir = std.Io.Dir.openDirAbsolute(io, EFI_VARS, .{ .iterate = true }) catch |err| {
-        std.debug.print("cannot open {s}: {t}\n(is this a UEFI system with efivarfs mounted?)\n", .{ EFI_VARS, err });
+    var dir = std.Io.Dir.openDirAbsolute(io, args.efivars, .{ .iterate = true }) catch |err| {
+        std.debug.print("cannot open {s}: {t}\n(is this a UEFI system with efivarfs mounted?)\n", .{ args.efivars, err });
         return err;
     };
     defer dir.close(io);
@@ -225,47 +235,10 @@ fn list(io: std.Io, gpa: std.mem.Allocator, args: Args) !void {
         }
     }.lessThan);
 
-    for (names.items) |file_name| {
-        const info = try efi_info.parseEfiVarFilename(file_name);
-
-        // Header: name, then GUID with its friendly name
-        try out.print("{s}\n", .{info.name});
-        try out.print("  guid   {f}", .{info.guid});
-        if (info.guid.known()) |k| try out.print("  ({s}: {s})", .{ k.name, k.description });
-        try out.writeAll("\n");
-
-        const data = dir.readFileAlloc(io, file_name, gpa, .limited(transfer.max_var_size)) catch |err| {
-            try out.print("  error  cannot read: {t}\n\n", .{err});
-            continue;
-        };
-        defer gpa.free(data);
-
-        // efivarfs: first 4 bytes are the attributes, the rest is the payload
-        if (data.len < 4) {
-            try out.print("  error  only {d} bytes, no attribute header\n\n", .{data.len});
-            continue;
-        }
-        const attr = std.mem.readInt(u32, data[0..4], .little);
-        const payload = data[4..];
-
-        try out.writeAll("  attr   ");
-        try efi_attr.writeShort(out, attr);
-        try out.writeAll("\n");
-        if (opts.verbose) try efi_attr.writeLong(out, attr, "         ");
-
-        // Linux side: permissions and inode (chattr/lsattr) flags
-        if (inode.read(io, dir, file_name)) |linux_info| {
-            try out.writeAll("  linux  ");
-            try inode.writeShort(out, linux_info);
-            try out.writeAll("\n");
-            if (opts.verbose) try inode.writeLong(out, linux_info, "         ");
-        } else |err| {
-            try out.print("  linux  cannot read inode flags: {t}\n", .{err});
-        }
-
-        try out.print("  size   {d} bytes\n", .{payload.len});
-        try decode.writeValue(out, info.name, payload, opts);
-        try out.writeAll("\n");
+    if (args.long or args.verbose) {
+        for (names.items) |file_name| try listLong(io, gpa, out, dir, file_name, args.verbose);
+    } else {
+        try listBrief(io, gpa, out, dir, names.items);
     }
 
     const elapsed = started.durationTo(std.Io.Timestamp.now(io, .awake));
@@ -274,13 +247,150 @@ fn list(io: std.Io, gpa: std.mem.Allocator, args: Args) !void {
         for (args.filters) |f| try out.print(" \"{s}\"", .{f});
         try out.writeAll("\n");
     }
-    try out.print("{d} variables in {d} ms\n", .{ names.items.len, elapsed.toMilliseconds() });
+    if (args.long or args.verbose) {
+        try out.print("{d} variables in {d} ms\n", .{ names.items.len, elapsed.toMilliseconds() });
+    }
+}
+
+/// Read a variable file: attributes and payload (caller frees `raw`).
+const VarData = struct {
+    raw: []u8,
+    attr: u32,
+    payload: []const u8,
+};
+
+fn readVar(io: std.Io, gpa: std.mem.Allocator, dir: std.Io.Dir, file_name: []const u8) !VarData {
+    const raw = try dir.readFileAlloc(io, file_name, gpa, .limited(transfer.max_var_size));
+    // efivarfs: first 4 bytes are the attributes, the rest is the payload
+    if (raw.len < 4) {
+        gpa.free(raw);
+        return error.NoAttributeHeader;
+    }
+    return .{
+        .raw = raw,
+        .attr = std.mem.readInt(u32, raw[0..4], .little),
+        .payload = raw[4..],
+    };
+}
+
+/// Default output: one line per variable.
+///
+///   NAME          ATTR      SIZE  TYPE         VALUE
+///   BootCurrent   NV,BS,RT     2  boot-number  Boot0001
+fn listBrief(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    out: *std.Io.Writer,
+    dir: std.Io.Dir,
+    file_names: []const []u8,
+) !void {
+    const max_value = 60;
+
+    const Row = struct {
+        name: []const u8,
+        attr: [32]u8 = undefined,
+        attr_len: usize = 0,
+        size: ?usize = null,
+        kind: []const u8 = "?",
+        value: [128]u8 = undefined,
+        value_len: usize = 0,
+    };
+
+    const rows = try gpa.alloc(Row, file_names.len);
+    defer gpa.free(rows);
+
+    // Read everything first so the columns can be sized to fit
+    var name_w: usize = "NAME".len;
+    var attr_w: usize = "ATTR".len;
+    var type_w: usize = "TYPE".len;
+    for (file_names, rows) |file_name, *row| {
+        const info = try efi_info.parseEfiVarFilename(file_name);
+        row.* = .{ .name = info.name };
+        name_w = @max(name_w, info.name.len);
+
+        if (readVar(io, gpa, dir, file_name)) |v| {
+            defer gpa.free(v.raw);
+            var aw: std.Io.Writer = .fixed(&row.attr);
+            efi_attr.writeCodes(&aw, v.attr) catch {};
+            row.attr_len = aw.buffered().len;
+            row.size = v.payload.len;
+            row.kind = decode.classify(info.name, v.payload).label();
+            row.value_len = decode.brief(&row.value, info.name, v.payload, max_value).len;
+        } else |err| {
+            const msg = std.fmt.bufPrint(&row.value, "<cannot read: {t}>", .{err}) catch "<cannot read>";
+            row.value_len = msg.len;
+            @memcpy(row.attr[0..1], "?");
+            row.attr_len = 1;
+        }
+        attr_w = @max(attr_w, row.attr_len);
+        type_w = @max(type_w, row.kind.len);
+    }
+
+    if (rows.len == 0) return;
+
+    try out.print("{[0]s:<[5]}  {[1]s:<[6]}  {[2]s:>6}  {[3]s:<[7]}  {[4]s}\n", .{ "NAME", "ATTR", "SIZE", "TYPE", "VALUE", name_w, attr_w, type_w });
+    for (rows) |*row| {
+        try out.print("{[0]s:<[1]}  {[2]s:<[3]}  ", .{ row.name, name_w, row.attr[0..row.attr_len], attr_w });
+        if (row.size) |size| try out.print("{d:>6}", .{size}) else try out.writeAll("     ?");
+        const shown = row.value[0..row.value_len];
+        if (shown.len > 0) {
+            try out.print("  {[0]s:<[1]}  {[2]s}", .{ row.kind, type_w, shown });
+        } else {
+            try out.print("  {s}", .{row.kind}); // no trailing padding
+        }
+        try out.writeAll("\n");
+    }
+}
+
+/// `-l` / `-v` output: a block per variable with every decoded detail.
+fn listLong(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    out: *std.Io.Writer,
+    dir: std.Io.Dir,
+    file_name: []const u8,
+    verbose: bool,
+) !void {
+    const opts: decode.Options = .{ .verbose = verbose };
+    const info = try efi_info.parseEfiVarFilename(file_name);
+
+    // Header: name, then GUID with its friendly name
+    try out.print("{s}\n", .{info.name});
+    try out.print("  guid   {f}", .{info.guid});
+    if (info.guid.known()) |k| try out.print("  ({s}: {s})", .{ k.name, k.description });
+    try out.writeAll("\n");
+
+    const v = readVar(io, gpa, dir, file_name) catch |err| {
+        try out.print("  error  cannot read: {t}\n\n", .{err});
+        return;
+    };
+    defer gpa.free(v.raw);
+
+    try out.writeAll("  attr   ");
+    try efi_attr.writeShort(out, v.attr);
+    try out.writeAll("\n");
+    if (verbose) try efi_attr.writeLong(out, v.attr, "         ");
+
+    // Linux side: permissions and inode (chattr/lsattr) flags
+    if (inode.read(io, dir, file_name)) |linux_info| {
+        try out.writeAll("  linux  ");
+        try inode.writeShort(out, linux_info);
+        try out.writeAll("\n");
+        if (verbose) try inode.writeLong(out, linux_info, "         ");
+    } else |err| {
+        try out.print("  linux  cannot read inode flags: {t}\n", .{err});
+    }
+
+    try out.print("  size   {d} bytes\n", .{v.payload.len});
+    try out.print("  type   {s}\n", .{decode.classify(info.name, v.payload).label()});
+    try decode.writeValue(out, info.name, v.payload, opts);
+    try out.writeAll("\n");
 }
 
 fn matchesFilter(name: []const u8, filters: []const []const u8) bool {
     if (filters.len == 0) return true;
     for (filters) |f| {
-        if (std.ascii.indexOfIgnoreCase(name, f) != null) return true;
+        if (std.ascii.findIgnoreCase(name, f) != null) return true;
     }
     return false;
 }
