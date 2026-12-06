@@ -12,8 +12,8 @@ const Io = std.Io;
 const efi_attr = @import("attr.zig");
 const efi_info = @import("info.zig");
 const decode = @import("decode.zig");
-const inode = @import("inode.zig");
 const transfer = @import("transfer.zig");
+const efivar = @import("efivar.zig");
 
 pub const DeleteOptions = struct {
     name: []const u8,
@@ -63,24 +63,9 @@ pub fn deleteVar(io: Io, gpa: std.mem.Allocator, opts: DeleteOptions) !void {
         return error.Aborted;
     }
 
-    // Clear immutable; put it back if the delete fails
-    const was_immutable = inode.setImmutable(io, dir, file_name, false) catch |err| {
-        std.debug.print("delete: cannot clear immutable flag on {s}: {t}\n", .{ file_name, err });
-        if (err == error.AccessDenied) std.debug.print("delete: permission denied: run as root\n", .{});
-        return err;
-    };
-
-    dir.deleteFile(io, file_name) catch |err| {
-        if (was_immutable) _ = inode.setImmutable(io, dir, file_name, true) catch false;
-        const hint: []const u8 = switch (err) {
-            error.AccessDenied, error.PermissionDenied => "permission denied: run as root",
-            error.FileSystem => "firmware refused to delete the variable",
-            else => @errorName(err),
-        };
-        std.debug.print("delete: {s}\n", .{hint});
-        return err;
-    };
-
+    var store = try efivar.Store.open(io, transfer.EFI_VARS);
+    defer store.close();
+    _ = try store.remove(opts.name, opts.guid); // clears and restores the immutable flag
     std.debug.print("deleted {s}\n", .{file_name});
 }
 

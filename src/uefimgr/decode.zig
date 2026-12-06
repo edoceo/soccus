@@ -254,7 +254,7 @@ fn writeGuidNamed(w: *Writer, g: EfiGuid) Writer.Error!void {
 
 /// Length in bytes of a NUL-terminated UTF-16LE string at the start of `b`
 /// (excluding the terminator), or null if no terminator is found.
-fn utf16Len(b: []const u8) ?usize {
+pub fn utf16Len(b: []const u8) ?usize {
     var i: usize = 0;
     while (i + 2 <= b.len) : (i += 2) {
         if (readU16(b, i) == 0) return i;
@@ -263,7 +263,7 @@ fn utf16Len(b: []const u8) ?usize {
 }
 
 /// Write UTF-16LE bytes as UTF-8; control chars and bad surrogates become '.' / '?'.
-fn writeUtf16(w: *Writer, b: []const u8) Writer.Error!void {
+pub fn writeUtf16(w: *Writer, b: []const u8) Writer.Error!void {
     var i: usize = 0;
     while (i + 2 <= b.len) : (i += 2) {
         var cp: u21 = readU16(b, i);
@@ -295,7 +295,7 @@ fn isPrintableAscii(c: u8) bool {
 }
 
 /// Printable ASCII, optionally followed by NUL padding.
-fn asciiText(b: []const u8) ?[]const u8 {
+pub fn asciiText(b: []const u8) ?[]const u8 {
     const trimmed = std.mem.trimEnd(u8, b, "\x00");
     if (trimmed.len == 0) return null;
     for (trimmed) |c| {
@@ -305,7 +305,7 @@ fn asciiText(b: []const u8) ?[]const u8 {
 }
 
 /// UTF-16LE text where every code unit is printable ASCII, optionally NUL padded.
-fn utf16AsciiText(b: []const u8) ?[]const u8 {
+pub fn utf16AsciiText(b: []const u8) ?[]const u8 {
     if (b.len < 2 or b.len % 2 != 0) return null;
     var end = b.len;
     while (end >= 2 and readU16(b, end - 2) == 0) end -= 2;

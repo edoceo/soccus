@@ -5,27 +5,21 @@
 // attribute header that efivarfs puts in front of it, so an exported file
 // can be imported again unchanged.
 //
-// efivarfs rules (see Documentation/filesystems/efivarfs.rst):
-//   - a write must be ONE write() of: u32 attributes ++ data
-//   - most existing variables are created immutable (chattr +i); the flag
-//     has to be cleared before the file can be opened for writing
+// The efivarfs writing rules are handled in efivar.zig.
 //
 
 const std = @import("std");
-const linux = std.os.linux;
 const Io = std.Io;
 const efi_attr = @import("attr.zig");
 const efi_info = @import("info.zig");
 const decode = @import("decode.zig");
-const inode = @import("inode.zig");
+const efivar = @import("efivar.zig");
 
-pub const EFI_VARS = "/sys/firmware/efi/efivars";
+pub const EFI_VARS = efivar.default_path;
 
-/// efivarfs variables are small, but dbx can be tens of KiB.
-pub const max_var_size = 1024 * 1024;
+pub const max_var_size = efivar.max_var_size;
 
-/// NON_VOLATILE | BOOTSERVICE_ACCESS | RUNTIME_ACCESS
-pub const default_attributes: u32 = 0x7;
+pub const default_attributes = efivar.default_attributes;
 
 pub const ExportOptions = struct {
     name: []const u8,
@@ -109,18 +103,15 @@ pub fn importVar(io: Io, gpa: std.mem.Allocator, opts: ImportOptions) !void {
         return error.EmptySource;
     }
 
-    var dir = try Io.Dir.openDirAbsolute(io, EFI_VARS, .{});
-    defer dir.close(io);
+    var store = try efivar.Store.open(io, EFI_VARS);
+    defer store.close();
 
-    // Existing variable? Its attributes are the default, and it may be immutable.
-    const existing_attr = readExistingAttributes(io, dir, file_name);
+    // An existing variable's attributes are the default
+    const existing_attr: ?u32 = if (try store.get(gpa, opts.name, opts.guid)) |v| blk: {
+        defer v.deinit(gpa);
+        break :blk v.attr;
+    } else null;
     const attr = opts.attributes orelse existing_attr orelse default_attributes;
-
-    // Build attr ++ data for the single write
-    const buf = try gpa.alloc(u8, 4 + data.len);
-    defer gpa.free(buf);
-    std.mem.writeInt(u32, buf[0..4], attr, .little);
-    @memcpy(buf[4..], data);
 
     // Show what is about to happen
     {
@@ -141,75 +132,6 @@ pub fn importVar(io: Io, gpa: std.mem.Allocator, opts: ImportOptions) !void {
     }
     if (opts.dry_run) return;
 
-    // Clear the immutable flag on an existing variable
-    var restore_immutable = false;
-    if (existing_attr != null) {
-        restore_immutable = inode.setImmutable(io, dir, file_name, false) catch |err| {
-            std.debug.print("import: cannot clear immutable flag on {s}: {t}\n", .{ file_name, err });
-            return err;
-        };
-    }
-    defer if (restore_immutable) {
-        _ = inode.setImmutable(io, dir, file_name, true) catch false;
-    };
-
-    var file = dir.createFile(io, file_name, .{ .truncate = false }) catch |err| {
-        printWriteHint(err);
-        return err;
-    };
-    defer file.close(io);
-
-    // Exactly one write() of the whole buffer
-    const rc = linux.write(file.handle, buf.ptr, buf.len);
-    switch (linux.errno(rc)) {
-        .SUCCESS => {},
-        .PERM, .ACCES => {
-            printWriteHint(error.AccessDenied);
-            return error.AccessDenied;
-        },
-        .INVAL => {
-            printWriteHint(error.InvalidVariable);
-            return error.InvalidVariable;
-        },
-        .NOSPC => {
-            printWriteHint(error.NoSpaceLeft);
-            return error.NoSpaceLeft;
-        },
-        .IO => {
-            printWriteHint(error.InputOutput);
-            return error.InputOutput;
-        },
-        else => |e| {
-            std.debug.print("import: write failed: {t}\n", .{e});
-            return error.Unexpected;
-        },
-    }
-    if (rc != buf.len) {
-        std.debug.print("import: short write ({d} of {d} bytes)\n", .{ rc, buf.len });
-        return error.ShortWrite;
-    }
-
+    try store.set(gpa, opts.name, opts.guid, attr, data); // clears and restores the immutable flag
     std.debug.print("ok\n", .{});
-}
-
-/// Attributes of an existing variable, or null if it does not exist / can't be read.
-fn readExistingAttributes(io: Io, dir: Io.Dir, file_name: []const u8) ?u32 {
-    var file = dir.openFile(io, file_name, .{}) catch return null;
-    defer file.close(io);
-    var head: [4]u8 = undefined;
-    var reader = file.reader(io, &.{});
-    reader.interface.readSliceAll(&head) catch return null;
-    return std.mem.readInt(u32, &head, .little);
-}
-
-pub fn printWriteHint(err: anyerror) void {
-    const hint = switch (err) {
-        error.AccessDenied, error.PermissionDenied => "permission denied: run as root",
-        error.InvalidVariable => "firmware rejected the variable (bad attributes, or an authenticated " ++
-            "variable such as PK/KEK/db needs a signed payload)",
-        error.NoSpaceLeft => "firmware variable storage is full",
-        error.InputOutput => "firmware reported an I/O error",
-        else => return std.debug.print("import: {t}\n", .{err}),
-    };
-    std.debug.print("import: {s}\n", .{hint});
 }

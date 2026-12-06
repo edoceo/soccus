@@ -11,6 +11,9 @@ const decode = @import("decode.zig");
 const transfer = @import("transfer.zig");
 const delete = @import("delete.zig");
 const inode = @import("inode.zig");
+const bootmgr = @import("bootmgr.zig");
+const efivar = @import("efivar.zig");
+const loadopt = @import("loadopt.zig");
 
 const EFI_VARS = transfer.EFI_VARS;
 
@@ -20,6 +23,8 @@ const usage =
     \\  uefimgr export --name NAME [--guid GUID] --output FILE
     \\  uefimgr import --name NAME [--guid GUID] --source FILE [--attr HEX] [--dry-run]
     \\  uefimgr delete --name NAME [--guid GUID] [--yes] [--dry-run]
+    \\  uefimgr boot|driver|sysprep ...   manage load options like efibootmgr
+    \\                                     (see: uefimgr boot --help)
     \\
     \\list (default)  one line per variable: name, attributes, size, and the
     \\                value when it is a short string or number
@@ -72,6 +77,20 @@ const Args = struct {
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const argv = try init.minimal.args.toSlice(arena);
+
+    // efibootmgr-style groups: uefimgr boot|driver|sysprep ...
+    if (argv.len > 1) {
+        if (std.meta.stringToEnum(bootmgr.Group, argv[1])) |group| {
+            bootmgr.run(init.io, init.gpa, group, argv[2..]) catch |err| switch (err) {
+                error.Usage => std.process.exit(2),
+                else => {
+                    std.debug.print("uefimgr: {t}\n", .{err});
+                    std.process.exit(1);
+                },
+            };
+            return;
+        }
+    }
 
     const args = parseArgs(arena, argv[1..]) catch |err| {
         if (err != error.Help) std.debug.print("\n", .{});
@@ -405,6 +424,9 @@ test {
     _ = transfer;
     _ = delete;
     _ = inode;
+    _ = bootmgr;
+    _ = efivar;
+    _ = loadopt;
 }
 
 test "parse delete" {
