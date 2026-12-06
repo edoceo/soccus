@@ -30,9 +30,10 @@ pub fn run(title: []const u8, items: []const Item, initial: usize) ?usize {
     defer console.showCursor(true);
     console.setAttribute(console.normal);
     console.clear();
+    const inner = console.drawBorder(title, key_help);
 
     while (true) {
-        draw(title, items, selected);
+        draw(inner, items, selected);
 
         const key = console.waitForKey() orelse continue;
         switch (key.scan_code) {
@@ -61,20 +62,14 @@ fn finish(result: ?usize) ?usize {
     return result;
 }
 
-fn draw(title: []const u8, items: []const Item, selected: usize) void {
-    const width = console.columns();
-    const rows = console.rows();
-    const box_w = @min(width - 4, 60);
-    const left = (width - box_w) / 2;
-    const top: usize = 3;
+const key_help = "Up/Down: move   Enter: select   1-9: choose   Esc: back";
 
-    // Title bar across the full width
-    console.setCursor(0, 0);
-    console.setAttribute(console.title);
-    const pad = (width -| title.len) / 2;
-    var i: usize = 0;
-    while (i < pad) : (i += 1) print(" ", .{});
-    console.printPadded(title, width - pad - 1);
+/// Entries and the help line, inside the border drawn by `run`.
+fn draw(inner: console.Inner, items: []const Item, selected: usize) void {
+    const inner_w = inner.right -| inner.left + 1;
+    const box_w = @min(inner_w -| 4, 60);
+    const left = inner.left + (inner_w - box_w) / 2;
+    const top = inner.top + 2;
 
     // Entries
     for (items, 0..) |item, idx| {
@@ -88,10 +83,8 @@ fn draw(title: []const u8, items: []const Item, selected: usize) void {
         console.printPadded(label, box_w);
     }
 
-    // Help for the highlighted entry, then key help on the last line
+    // Help for the highlighted entry
     console.setAttribute(console.normal);
     console.setCursor(left, top + items.len + 1);
     console.printPadded(items[selected].help, box_w);
-    console.setCursor(0, rows - 1);
-    console.printPadded("  Up/Down: move   Enter: select   1-9: choose   Esc: back", width - 1);
 }
