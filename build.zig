@@ -44,6 +44,14 @@ pub fn build(b: *std.Build) void {
 
     // `zig build test`
     const uefimgr_tests = b.addTest(.{ .root_module = uefimgr_mod });
-    const test_step = b.step("test", "Run uefimgr unit tests");
+    const test_step = b.step("test", "Run host unit tests (uefimgr, bootx64 font)");
     test_step.dependOn(&b.addRunArtifact(uefimgr_tests).step);
+
+    // bootx64 modules without UEFI dependencies can be tested on the host.
+    const font_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/bootx64/font.zig"),
+        .target = host_target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(font_tests).step);
 }
