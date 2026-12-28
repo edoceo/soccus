@@ -141,9 +141,13 @@ cp ../zig-out/bin/uefimgr initramfs/bin/uefimgr
 
 cat > initramfs/init <<'EOF'
 #!/bin/busybox sh
-/bin/busybox --install -s
 
-mount -t proc     proc     /proc
+# installs all the cli tools
+# /bin/busybox --install -s
+
+mount -t proc proc /proc
+ln -sf /proc/mounts /etc/mtab
+
 mount -t sysfs    sysfs    /sys
 mount -t devtmpfs devtmpfs /dev
 mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null
@@ -157,6 +161,7 @@ echo
 # setsid + cttyhack give the shell a controlling terminal, so Ctrl-C works
 exec setsid cttyhack sh
 EOF
+
 chmod +x initramfs/init
 
 (cd initramfs && find . | cpio -o -H newc --quiet | gzip -9) > initrd.img
@@ -178,9 +183,9 @@ dd if=/dev/zero of=boot.img bs=1M count=128 status=none
 mkfs.vfat -F 32 -n BOOTX64 boot.img
 
 mmd    -i boot.img ::/EFI ::/EFI/BOOT
-mcopy  -i boot.img ../zig-out/bin/bootx64.efi ::/EFI/BOOT/BOOTX64.EFI
-mcopy  -i boot.img vmlinuz    ::/vmlinuz
-mcopy  -i boot.img initrd.img ::/initrd.img
+mcopy  -i boot.img -o ../zig-out/bin/bootx64.efi ::/EFI/BOOT/BOOTX64.EFI
+mcopy  -i boot.img -o vmlinuz    ::/vmlinuz
+mcopy  -i boot.img -o initrd.img ::/initrd.img
 
 mdir -/ -i boot.img ::/            # check the layout
 ```
