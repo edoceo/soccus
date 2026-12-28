@@ -34,6 +34,29 @@ pub fn firmwareSetupSupported() bool {
     return supported & boot_to_fw_ui != 0;
 }
 
+/// Set BootNext to firmware boot option Boot#### `num` and reset, so the
+/// firmware boots that option once. Fails if Boot#### doesn't exist.
+pub fn bootNext(num: u16) !noreturn {
+    const rs = uefi.system_table.runtime_services;
+
+    var name8: [8]u8 = undefined;
+    _ = std.fmt.bufPrint(&name8, "Boot{X:0>4}", .{num}) catch unreachable;
+    var name: [8:0]u16 = undefined;
+    for (name8, 0..) |c, i| name[i] = c;
+    name[8] = 0;
+    if (try rs.getVariableSize(&name, &uefi.tables.global_variable) == null) return error.NoSuchBootOption;
+
+    var value: [2]u8 = undefined;
+    std.mem.writeInt(u16, &value, num, .little);
+    try rs.setVariable(
+        L("BootNext"),
+        &uefi.tables.global_variable,
+        .{ .non_volatile = true, .bootservice_access = true, .runtime_access = true },
+        &value,
+    );
+    reboot();
+}
+
 /// Set OsIndications.BOOT_TO_FW_UI and reset. Returns an error if the
 /// firmware doesn't support it or the variable can't be written.
 pub fn firmwareSetup() !noreturn {

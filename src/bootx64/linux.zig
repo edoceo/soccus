@@ -26,28 +26,14 @@ const std = @import("std");
 const uefi = std.os.uefi;
 const console = @import("console.zig");
 const files = @import("files.zig");
+const config = @import("config.zig");
+const chainload = @import("chainload.zig");
 const print = console.print;
 
 const Status = uefi.Status;
 
-pub const Entry = struct {
-    /// Shown in the menu.
-    name: []const u8,
-    /// Kernel path on the boot volume, e.g. "/vmlinuz" or "\EFI\linux\vmlinuz".
-    kernel: []const u8,
-    /// Optional initrd path on the boot volume.
-    initrd: ?[]const u8 = null,
-    /// Kernel command line (syslinux APPEND).
-    cmdline: []const u8 = "",
-};
-
-/// Placeholder until entries come from a config file.
-pub const default_entry: Entry = .{
-    .name = "Linux",
-    .kernel = "/vmlinuz",
-    .initrd = "/initrd.img",
-    .cmdline = "console=tty0 console=ttyS0,115200 ro",
-};
+/// Kernel, initrds and command line (syslinux KERNEL / INITRD / APPEND).
+pub const Entry = config.Linux;
 
 // ---------------------------------------------------------------------------
 // LoadFile2 initrd provider
@@ -144,12 +130,25 @@ fn uninstallInitrd(bs: *uefi.tables.BootServices, handle: uefi.Handle) void {
 // Boot
 // ---------------------------------------------------------------------------
 
-/// Encode the command line as NUL-terminated UTF-16 for load_options.
-fn encodeCmdline(gpa: std.mem.Allocator, cmdline: []const u8) ![:0]u16 {
-    const len = try std.unicode.calcUtf16LeLen(cmdline);
-    const buf = try gpa.allocSentinel(u16, len, 0);
-    _ = try std.unicode.utf8ToUtf16Le(buf, cmdline);
-    return buf;
+/// Read the initrds and concatenate them, each padded to 4 bytes (cpio
+/// archives can be concatenated; the kernel unpacks them in order).
+/// Null if there are none.
+fn loadInitrds(gpa: std.mem.Allocator, root: *uefi.protocol.File, paths: []const []const u8) !?[]u8 {
+    if (paths.len == 0) return null;
+    var all: std.ArrayList(u8) = .empty;
+    errdefer all.deinit(gpa);
+    for (paths) |path| {
+        print("Loading initrd {s} ... ", .{path});
+        const data = files.readFile(gpa, root, path) catch |err| {
+            print("failed: {t}\n", .{err});
+            return err;
+        };
+        defer gpa.free(data);
+        print("{d} bytes\n", .{data.len});
+        try all.appendNTimes(gpa, 0, std.mem.alignForward(usize, all.items.len, 4) - all.items.len);
+        try all.appendSlice(gpa, data);
+    }
+    return try all.toOwnedSlice(gpa);
 }
 
 /// Load and start the kernel. Only returns if something failed or the
@@ -174,22 +173,12 @@ pub fn boot(entry: Entry) !void {
         return error.NotEfiImage;
     }
 
-    // Initrd
-    var initrd: ?[]u8 = null;
+    // Initrd(s)
+    const initrd = try loadInitrds(gpa, root, entry.initrd);
     defer if (initrd) |d| gpa.free(d);
     var initrd_handle: ?uefi.Handle = null;
     defer if (initrd_handle) |h| uninstallInitrd(bs, h);
-
-    if (entry.initrd) |path| {
-        print("Loading initrd {s} ... ", .{path});
-        const data = files.readFile(gpa, root, path) catch |err| {
-            print("failed: {t}\n", .{err});
-            return err;
-        };
-        initrd = data;
-        print("{d} bytes\n", .{data.len});
-        initrd_handle = try installInitrd(bs, data);
-    }
+    if (initrd) |data| initrd_handle = try installInitrd(bs, data);
 
     // Load the image (firmware copies and relocates it; Secure Boot checks happen here)
     const image = bs.loadImage(false, uefi.handle, .{ .buffer = kernel }) catch |err| {
@@ -203,7 +192,7 @@ pub fn boot(entry: Entry) !void {
     };
 
     // Command line
-    const cmdline = try encodeCmdline(gpa, entry.cmdline);
+    const cmdline = try chainload.encodeOptions(gpa, entry.cmdline);
     defer gpa.free(cmdline);
 
     const loaded = (try bs.handleProtocol(uefi.protocol.LoadedImage, image)) orelse return error.NoLoadedImage;

@@ -16,6 +16,8 @@ const menu = @import("menu.zig");
 const power = @import("power.zig");
 const linux = @import("linux.zig");
 const memory = @import("memory.zig");
+const config = @import("config.zig");
+const chainload = @import("chainload.zig");
 const print = console.print;
 
 fn pause(comptime what: []const u8) void {
@@ -49,6 +51,12 @@ fn showBootOrder(pager: *console.Pager) void {
 /// All output goes through one pager so nothing scrolls off the screen.
 fn showSystemInfo() void {
     var pager: console.Pager = .init();
+    if (loaded.path) |p| {
+        print("Config: {s}, {d} entries\n", .{ p, loaded.config.entries.len });
+    } else {
+        print("Config: built-in (no soccus-config.zon found or it had errors)\n", .{});
+    }
+    pager.line();
     console.puts16(L("Firmware: "));
     console.puts16(uefi.system_table.firmware_vendor);
     print(" rev 0x{x:0>8}\n", .{uefi.system_table.firmware_revision});
@@ -69,7 +77,6 @@ fn showSystemInfo() void {
 }
 
 const Task = enum {
-    boot_linux,
     test_console,
     test_graphics,
     system_info,
@@ -80,11 +87,10 @@ const Task = enum {
     power_off,
 };
 
-const tasks = [_]struct { task: Task, item: menu.Item }{
-    .{ .task = .boot_linux, .item = .{ .label = "Boot " ++ linux.default_entry.name, .help = "Kernel " ++ linux.default_entry.kernel } },
+const tools = [_]struct { task: Task, item: menu.Item }{
     .{ .task = .test_console, .item = .{ .label = "Test console", .help = "Step through the text modes" } },
     .{ .task = .test_graphics, .item = .{ .label = "Test graphics", .help = "Step through the GOP modes with a test pattern" } },
-    .{ .task = .system_info, .item = .{ .label = "System information", .help = "Console, graphics modes, firmware, BootOrder" } },
+    .{ .task = .system_info, .item = .{ .label = "System information", .help = "Config, console, graphics modes, firmware, BootOrder" } },
     .{ .task = .memory_info, .item = .{ .label = "Memory information", .help = "UEFI memory map, totals and E820 view (like meminfo.c32)" } },
     .{ .task = .list_files, .item = .{ .label = "List files", .help = "Files on the partition bootx64 was loaded from" } },
     .{ .task = .firmware_setup, .item = .{ .label = "Firmware setup", .help = "Reboot into the UEFI setup screen" } },
@@ -92,37 +98,74 @@ const tasks = [_]struct { task: Task, item: menu.Item }{
     .{ .task = .power_off, .item = .{ .label = "Power off" } },
 };
 
-const menu_items: [tasks.len]menu.Item = blk: {
-    var items: [tasks.len]menu.Item = undefined;
-    for (tasks, 0..) |t, i| items[i] = t.item;
-    break :blk items;
+/// A menu line: a boot entry from the config, or a built-in tool.
+const Choice = union(enum) {
+    entry: *const config.Entry,
+    task: Task,
 };
 
-/// Run a task. Returns when the task is done and the menu should be shown again.
-fn runTask(task: Task) void {
-    switch (task) {
-        .boot_linux => linux.boot(linux.default_entry) catch |err| {
-            print("Boot failed: {t}\n", .{err});
+const Menu = struct {
+    items: []menu.Item,
+    choices: []Choice,
+};
+
+/// Config entries first, then the tools (if enabled). Allocated once, never freed.
+fn buildMenu(cfg: config.Config) !Menu {
+    const gpa = uefi.pool_allocator;
+    const n = cfg.entries.len + if (cfg.tools) tools.len else 0;
+    const items = try gpa.alloc(menu.Item, n);
+    const choices = try gpa.alloc(Choice, n);
+    for (cfg.entries, 0..) |*e, i| {
+        items[i] = .{ .label = e.name, .help = config.describe(gpa, e.*) catch "" };
+        choices[i] = .{ .entry = e };
+    }
+    if (cfg.tools) {
+        for (tools, cfg.entries.len..) |t, i| {
+            items[i] = t.item;
+            choices[i] = .{ .task = t.task };
+        }
+    }
+    return .{ .items = items, .choices = choices };
+}
+
+/// Boot a config entry. Returns if it failed or the image exited.
+fn bootEntry(e: *const config.Entry) void {
+    print("Booting {s}\n", .{e.name});
+    switch (e.boot) {
+        .linux => |l| linux.boot(l) catch |err| print("Boot failed: {t}\n", .{err}),
+        .efi => |x| chainload.boot(x) catch |err| print("Boot failed: {t}\n", .{err}),
+        .boot_next => |num| power.bootNext(num) catch |err| print("Cannot set BootNext to Boot{X:0>4}: {t}\n", .{ num, err }),
+    }
+}
+
+/// Run a menu choice. Returns when it is done and the menu should be shown again.
+fn runChoice(choice: Choice) void {
+    switch (choice) {
+        .entry => |e| bootEntry(e),
+        .task => |task| switch (task) {
+            .test_console => {
+                console.cycleTextModes();
+                return; // already paused between modes
+            },
+            .test_graphics => {
+                graphics.cycleModes();
+                return;
+            },
+            .system_info => showSystemInfo(),
+            .memory_info => memory.show(),
+            .list_files => files.listBootVolume(),
+            .firmware_setup => power.firmwareSetup() catch |err| {
+                print("Cannot reboot to firmware setup: {t}\n", .{err});
+            },
+            .reboot => power.reboot(),
+            .power_off => power.powerOff(),
         },
-        .test_console => {
-            console.cycleTextModes();
-            return; // already paused between modes
-        },
-        .test_graphics => {
-            graphics.cycleModes();
-            return;
-        },
-        .system_info => showSystemInfo(),
-        .memory_info => memory.show(),
-        .list_files => files.listBootVolume(),
-        .firmware_setup => power.firmwareSetup() catch |err| {
-            print("Cannot reboot to firmware setup: {t}\n", .{err});
-        },
-        .reboot => power.reboot(),
-        .power_off => power.powerOff(),
     }
     pause("return to the menu");
 }
+
+/// The configuration in use, for System information.
+var loaded: config.Loaded = .{ .config = config.fallback, .path = null };
 
 pub fn main() noreturn {
     console.init();
@@ -130,11 +173,19 @@ pub fn main() noreturn {
     // Stop the firmware rebooting us after 5 minutes of waiting at the console.
     if (uefi.system_table.boot_services) |bs| bs.setWatchdogTimer(0, 0, null) catch {};
 
-    var selected: usize = 0;
+    loaded = config.load();
+    const cfg = loaded.config;
+    const m = buildMenu(cfg) catch |err| {
+        print("Cannot build the menu: {t}\n", .{err});
+        pause("reboot");
+        power.reboot();
+    };
+
+    var selected: usize = config.defaultIndex(cfg) catch 0;
     while (true) {
-        if (menu.run("bootx64", &menu_items, selected)) |idx| {
+        if (menu.run(cfg.title, m.items, selected)) |idx| {
             selected = idx;
-            runTask(tasks[idx].task);
+            runChoice(m.choices[idx]);
         }
     }
 }

@@ -1,0 +1,104 @@
+// soccus boot configuration.
+//
+// Copy to \EFI\BOOT\soccus-config.zon (or \soccus-config.zon) on the EFI
+// System Partition. Paths are on that same partition; '/' and '\' both work.
+//
+// The syntax is ZON, the same as build.zig.zon: `.{ ... }` is a struct or a
+// list, fields are `.name = value`, strings are "double quoted", comments
+// start with //, and trailing commas are fine. Typos in field names are
+// errors, reported with line:column when the boot loader starts.
+//
+// Each entry's `.boot` is exactly one of:
+//   .linux     = .{ .kernel, .initrd = .{ ... }, .cmdline }   EFI-stub Linux kernel
+//   .efi       = .{ .path, .options }                          any EFI application
+//   .boot_next = 0x0003                                        firmware Boot#### option
+.{
+    // Menu title.
+    .title = "soccus",
+
+    // Entry highlighted when the menu opens (its .name). First entry if omitted.
+    .default = "Linux",
+
+    // Show Test console / System information / Reboot / ... after the entries.
+    .tools = true,
+
+    .entries = .{
+        // Linux with CPU microcode loaded ahead of the initramfs: the initrds
+        // are concatenated in this order, like syslinux `INITRD a,b`.
+        .{
+            .name = "Linux",
+            .boot = .{
+                .linux = .{
+                    .kernel = "/vmlinuz",
+                    .initrd = .{"/initrd.img"},
+                    // .cmdline = "root=LABEL=root ro quiet",
+                },
+            },
+        },
+        .{
+            .name = "Debian",
+            .boot = .{ .linux = .{
+                .kernel = "/vmlinuz",
+                .initrd = .{ "/intel-ucode.img", "/initrd.img" },
+                .cmdline = "root=LABEL=root ro quiet",
+            } },
+        },
+
+        // Same kernel, rescue options. `.help` replaces the generated hint.
+        .{
+            .name = "Debian (rescue, serial console)",
+            .help = "Single user, kernel messages on ttyS0",
+            .boot = .{ .linux = .{
+                .kernel = "/vmlinuz",
+                .initrd = .{"/initrd.img"},
+                .cmdline = "root=LABEL=root ro single console=tty0 console=ttyS0,115200 loglevel=7",
+            } },
+        },
+
+        // Windows: chain-load the Windows Boot Manager. It finds its BCD
+        // store on this partition, so Windows must share this ESP.
+        .{
+            .name = "Windows",
+            .boot = .{ .efi = .{ .path = "/EFI/Microsoft/Boot/bootmgfw.efi" } },
+        },
+
+        // A Unified Kernel Image (kernel + initrd + cmdline in one signed
+        // .efi, built by ukify/dracut) is just an EFI application.
+        .{
+            .name = "Arch (UKI)",
+            .boot = .{ .efi = .{ .path = "/EFI/Linux/arch-linux.efi" } },
+        },
+
+        // The odd ones.
+
+        // Memory tester. memtest86+ ships an EFI build (mt86plus.efi).
+        .{
+            .name = "Memtest86+",
+            .boot = .{ .efi = .{ .path = "/EFI/memtest/mt86plus.efi" } },
+        },
+
+        // UEFI Shell running a script: `.options` becomes the shell's command line.
+        .{
+            .name = "UEFI Shell (run update.nsh)",
+            .boot = .{ .efi = .{
+                .path = "/EFI/tools/shellx64.efi",
+                .options = "-nomap -nostartup fs0:\\update.nsh",
+            } },
+        },
+
+        // A whole other boot loader, e.g. netboot.xyz to install from the network.
+        .{
+            .name = "netboot.xyz",
+            .boot = .{ .efi = .{ .path = "/EFI/netboot/netboot.xyz.efi" } },
+        },
+
+        // A firmware boot option instead of a file: sets BootNext and reboots,
+        // so the firmware boots it once. Find the number with `uefimgr` or
+        // `efibootmgr`; often PXE or "USB HDD".
+        .{
+            .name = "Network boot (PXE, firmware)",
+            .help = "Reboot once into firmware option Boot0003",
+            .boot = .{ .boot_next = 0x0003 },
+        },
+    },
+}
