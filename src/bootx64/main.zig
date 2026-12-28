@@ -17,14 +17,14 @@ const power = @import("power.zig");
 const linux = @import("linux.zig");
 const memory = @import("memory.zig");
 const print = console.print;
-const puts16 = console.puts16;
 
 fn pause(comptime what: []const u8) void {
     print("\nPress any key to " ++ what ++ "...\n", .{});
     _ = console.waitForKey();
 }
 
-fn showBootOrder() void {
+fn showBootOrder(pager: *console.Pager) void {
+    defer pager.line();
     var data_buffer: [256]u8 align(2) = undefined;
     const rs = uefi.system_table.runtime_services;
 
@@ -46,17 +46,26 @@ fn showBootOrder() void {
     }
 }
 
+/// All output goes through one pager so nothing scrolls off the screen.
 fn showSystemInfo() void {
-    console.reportText();
-    graphics.report();
-    print("Graphics modes (* = current):\n", .{});
-    graphics.listModes();
-
-    puts16(L("Firmware: "));
-    puts16(uefi.system_table.firmware_vendor);
+    var pager: console.Pager = .init();
+    console.puts16(L("Firmware: "));
+    console.puts16(uefi.system_table.firmware_vendor);
     print(" rev 0x{x:0>8}\n", .{uefi.system_table.firmware_revision});
-    showBootOrder();
+    pager.line();
+    showBootOrder(&pager);
+    if (pager.stopped) return;
     print("Boot to firmware setup: {s}\n", .{if (power.firmwareSetupSupported()) "supported" else "not supported"});
+    pager.line();
+    if (pager.stopped) return;
+    console.reportText(&pager);
+    if (pager.stopped) return;
+    graphics.report(&pager);
+    if (pager.stopped) return;
+    print("Graphics modes (* = current):\n", .{});
+    pager.line();
+    if (pager.stopped) return;
+    graphics.listModes(&pager);
 }
 
 const Task = enum {

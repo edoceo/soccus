@@ -85,8 +85,9 @@ pub fn waitForKey() ?Key.Input {
 }
 
 /// Print the text grid (columns x rows) of the current mode.
-pub fn reportText() void {
+pub fn reportText(pager: *Pager) void {
     const o = out orelse return;
+    defer pager.line();
     const mode = o.mode;
     if (o.queryMode(mode.mode)) |geo| {
         print("Console: {d}x{d} text (mode {d}, {d} available)\n", .{ geo.columns, geo.rows, mode.mode, mode.max_mode });

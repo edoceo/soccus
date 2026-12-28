@@ -67,9 +67,10 @@ pub fn countInstances() usize {
 }
 
 /// Print the current pixel resolution, or that there is no GOP.
-pub fn report() void {
+pub fn report(pager: *console.Pager) void {
     const found = locateWithSource() orelse {
         print("Graphics: no GOP\n", .{});
+        pager.line();
         return;
     };
     const gop = found.gop;
@@ -77,6 +78,8 @@ pub fn report() void {
     print("Graphics: {d}x{d} pixels, {t} (mode {d}, {d} available)\n", .{
         info.horizontal_resolution, info.vertical_resolution, info.pixel_format, gop.mode.mode, gop.mode.max_mode,
     });
+    pager.line();
+    if (pager.stopped) return;
     print("Graphics: using {s} GOP, {d} GOP handle(s) present\n", .{
         switch (found.source) {
             .console_out => "console",
@@ -84,20 +87,86 @@ pub fn report() void {
         },
         countInstances(),
     });
+    pager.line();
 }
 
-/// Print every GOP mode the firmware offers, marking the current one.
-pub fn listModes() void {
+fn pixelFormatName(f: GraphicsOutput.PixelFormat) []const u8 {
+    return switch (f) {
+        .red_green_blue_reserved_8_bit_per_color => "RGBx 8bpc",
+        .blue_green_red_reserved_8_bit_per_color => "BGRx 8bpc",
+        .bit_mask => "bit mask",
+        .blt_only => "Blt only",
+    };
+}
+
+const ModeRow = struct {
+    mode: u32,
+    width: u32,
+    height: u32,
+    format: GraphicsOutput.PixelFormat,
+    stride: u32,
+
+    /// Horizontal pixels, then vertical, then mode number.
+    fn lessThan(_: void, a: ModeRow, b: ModeRow) bool {
+        if (a.width != b.width) return a.width < b.width;
+        if (a.height != b.height) return a.height < b.height;
+        return a.mode < b.mode;
+    }
+};
+
+/// Print every GOP mode the firmware offers as a table sorted by width then
+/// height, marking the current one. Modes that fail QueryMode follow the table.
+/// Output goes through the caller's `pager`.
+pub fn listModes(pager: *console.Pager) void {
     const gop = locate() orelse return;
-    var pager: console.Pager = .init();
+    const count = gop.mode.max_mode;
+    const current = gop.mode.mode;
+
+    var rows: [256]ModeRow = undefined;
+    var n: usize = 0;
+    var failed: usize = 0;
     var m: u32 = 0;
-    while (m < gop.mode.max_mode and !pager.stopped) : (m += 1) {
-        const mark: u8 = if (m == gop.mode.mode) '*' else ' ';
-        if (gop.queryMode(m)) |info| {
-            print("{c} {d:>3}: {d}x{d}\n", .{ mark, m, info.horizontal_resolution, info.vertical_resolution });
-        } else |err| {
-            print("{c} {d:>3}: {t}\n", .{ mark, m, err });
+    while (m < count and n < rows.len) : (m += 1) {
+        const info = gop.queryMode(m) catch {
+            failed += 1;
+            continue;
+        };
+        rows[n] = .{
+            .mode = m,
+            .width = info.horizontal_resolution,
+            .height = info.vertical_resolution,
+            .format = info.pixel_format,
+            .stride = info.pixels_per_scan_line,
+        };
+        n += 1;
+    }
+    std.mem.sort(ModeRow, rows[0..n], {}, ModeRow.lessThan);
+
+    print("    Mode  Width  Height  Format     Scan line\n", .{});
+    pager.line();
+    if (pager.stopped) return;
+    print("  ------  -----  ------  ---------  ---------\n", .{});
+    pager.line();
+    for (rows[0..n]) |r| {
+        if (pager.stopped) return;
+        const mark: u8 = if (r.mode == current) '*' else ' ';
+        print("{c} {d:>6}  {d:>5}  {d:>6}  {s:<9}  {d:>9}\n", .{
+            mark, r.mode, r.width, r.height, pixelFormatName(r.format), r.stride,
+        });
+        pager.line();
+    }
+
+    // Report the modes that could not be listed.
+    m = 0;
+    while (m < count and failed > 0 and !pager.stopped) : (m += 1) {
+        if (gop.queryMode(m)) |_| {} else |err| {
+            print("  {d:>6}  query failed: {t}\n", .{ m, err });
+            pager.line();
+            failed -= 1;
         }
+    }
+    if (count > rows.len and !pager.stopped) {
+        print("(only the first {d} of {d} modes are shown)\n", .{ rows.len, count });
         pager.line();
     }
 }
