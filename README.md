@@ -1,9 +1,17 @@
-# Calceus  Cal-Che-uus - https://en.wikipedia.org/wiki/Calceus
-# Caliga - Cal-e-gah - https://en.wikipedia.org/wiki/Caligae
+# Soccus
 
-- https://github.com/ziglang/zig/tree/master/lib/std/os/uefi
-- https://github.com/ziglang/zig/blob/master/lib/std/os/uefi.zig
-- https://www.reddit.com/r/Zig/comments/1bs47xw/i_made_the_zig_compiler_compile_to_uefi/
+This is a UEFI Toolkit written in Zig.
+I started it as an experiment, to learn Zig and was excited when it worked!
+Since then I've been assisted by various AI tools to extend features.
+
+My previous favourite bootloader was [Syslinux](https://wiki.syslinux.org/wiki/index.php?title=The_Syslinux_Project) but it's been discontinued.
+That preference also required to use [efibootmgr](https://github.com/rhboot/efibootmgr) and [efivar](https://github.com/rhboot/efivar)
+
+This Soccus project aims to replace these tools into one application.
+
+We can manipulate the EFI variables (on Linux) with the `soccus` command line tool.
+
+##
 
 - how to read the UEFI vars from Linux
 
@@ -14,6 +22,21 @@
 - https://github.com/stakach/uefi-bootstrap
 - https://codeberg.org/hi7/LunaOS
 - https://codeberg.org/hi7/LunaOS/src/branch/main/src/boot.zig
+
+## Building
+
+Requires Zig 0.17.0.
+
+```bash
+zig build                 # zig-out/bin/bootx64.efi and zig-out/bin/uefimgr
+zig build test            # uefimgr unit tests
+zig build run -- -v Boot  # run uefimgr with arguments
+```
+
+- https://github.com/ziglang/zig/tree/master/lib/std/os/uefi
+- https://github.com/ziglang/zig/blob/master/lib/std/os/uefi.zig
+- https://www.reddit.com/r/Zig/comments/1bs47xw/i_made_the_zig_compiler_compile_to_uefi/
+
 
 ## A UEFI Bootloader
 
@@ -46,7 +69,7 @@ qemu-system-x86_64 \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
     -drive if=pflash,format=raw,file=OVMF_VARS.fd \
     -drive format=raw,file=fat32.img
-    ```
+```
 
 
 5. Use the default fallback path
