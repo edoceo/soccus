@@ -98,10 +98,19 @@ const tools = [_]struct { task: Task, item: menu.Item }{
     .{ .task = .power_off, .item = .{ .label = "Power off" } },
 };
 
-/// A menu line: a boot entry from the config, or a built-in tool.
+const tool_items: [tools.len]menu.Item = blk: {
+    var items: [tools.len]menu.Item = undefined;
+    for (tools, 0..) |t, i| items[i] = t.item;
+    break :blk items;
+};
+
+/// The main menu's last line when `.tools` is on.
+const tools_item: menu.Item = .{ .label = "Tools...", .help = "Tests, system and memory information, firmware setup, reboot" };
+
+/// A main menu line: a boot entry from the config, or the Tools sub-menu.
 const Choice = union(enum) {
     entry: *const config.Entry,
-    task: Task,
+    tools,
 };
 
 const Menu = struct {
@@ -109,10 +118,10 @@ const Menu = struct {
     choices: []Choice,
 };
 
-/// Config entries first, then the tools (if enabled). Allocated once, never freed.
+/// Config entries, then "Tools..." (if enabled). Allocated once, never freed.
 fn buildMenu(cfg: config.Config) !Menu {
     const gpa = uefi.pool_allocator;
-    const n = cfg.entries.len + if (cfg.tools) tools.len else 0;
+    const n = cfg.entries.len + @intFromBool(cfg.tools);
     const items = try gpa.alloc(menu.Item, n);
     const choices = try gpa.alloc(Choice, n);
     for (cfg.entries, 0..) |*e, i| {
@@ -120,10 +129,8 @@ fn buildMenu(cfg: config.Config) !Menu {
         choices[i] = .{ .entry = e };
     }
     if (cfg.tools) {
-        for (tools, cfg.entries.len..) |t, i| {
-            items[i] = t.item;
-            choices[i] = .{ .task = t.task };
-        }
+        items[n - 1] = tools_item;
+        choices[n - 1] = .tools;
     }
     return .{ .items = items, .choices = choices };
 }
@@ -136,32 +143,39 @@ fn bootEntry(e: *const config.Entry) void {
         .efi => |x| chainload.boot(x) catch |err| print("Boot failed: {t}\n", .{err}),
         .boot_next => |num| power.bootNext(num) catch |err| print("Cannot set BootNext to Boot{X:0>4}: {t}\n", .{ num, err }),
     }
+    pause("return to the menu");
 }
 
-/// Run a menu choice. Returns when it is done and the menu should be shown again.
-fn runChoice(choice: Choice) void {
-    switch (choice) {
-        .entry => |e| bootEntry(e),
-        .task => |task| switch (task) {
-            .test_console => {
-                console.cycleTextModes();
-                return; // already paused between modes
-            },
-            .test_graphics => {
-                graphics.cycleModes();
-                return;
-            },
-            .system_info => showSystemInfo(),
-            .memory_info => memory.show(),
-            .list_files => files.listBootVolume(),
-            .firmware_setup => power.firmwareSetup() catch |err| {
-                print("Cannot reboot to firmware setup: {t}\n", .{err});
-            },
-            .reboot => power.reboot(),
-            .power_off => power.powerOff(),
+/// Run a tool. Returns when it is done and the Tools menu should be shown again.
+fn runTask(task: Task) void {
+    switch (task) {
+        .test_console => {
+            console.cycleTextModes();
+            return; // already paused between modes
         },
+        .test_graphics => {
+            graphics.cycleModes();
+            return;
+        },
+        .system_info => showSystemInfo(),
+        .memory_info => memory.show(),
+        .list_files => files.listBootVolume(),
+        .firmware_setup => power.firmwareSetup() catch |err| {
+            print("Cannot reboot to firmware setup: {t}\n", .{err});
+        },
+        .reboot => power.reboot(),
+        .power_off => power.powerOff(),
     }
     pause("return to the menu");
+}
+
+/// The Tools sub-menu. Esc goes back to the main menu.
+fn toolsMenu() void {
+    var selected: usize = 0;
+    while (menu.run("Tools", &tool_items, selected)) |idx| {
+        selected = idx;
+        runTask(tools[idx].task);
+    }
 }
 
 /// The configuration in use, for System information.
@@ -185,7 +199,10 @@ pub fn main() noreturn {
     while (true) {
         if (menu.run(cfg.title, m.items, selected)) |idx| {
             selected = idx;
-            runChoice(m.choices[idx]);
+            switch (m.choices[idx]) {
+                .entry => |e| bootEntry(e),
+                .tools => toolsMenu(),
+            }
         }
     }
 }

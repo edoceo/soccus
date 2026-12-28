@@ -19,7 +19,7 @@
     // Entry highlighted when the menu opens (its .name). First entry if omitted.
     .default = "Linux",
 
-    // Show Test console / System information / Reboot / ... after the entries.
+    // Add a "Tools..." sub-menu: tests, system information, reboot, ...
     .tools = true,
 
     .entries = .{

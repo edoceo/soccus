@@ -23,8 +23,8 @@ pub const Config = struct {
     title: []const u8 = "soccus",
     /// `name` of the entry highlighted when the menu opens (first if null).
     default: ?[]const u8 = null,
-    /// Show the built-in tools (test console, system information, ...)
-    /// after the boot entries.
+    /// Add a "Tools..." item that opens the built-in tools (test console,
+    /// system information, reboot, ...) as a sub-menu.
     tools: bool = true,
     entries: []const Entry,
 };
